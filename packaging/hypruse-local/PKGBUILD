@@ -4,7 +4,7 @@
 # release replaces it (pacman sees a higher version), dropping the fixes unless
 # they were merged upstream; rebuild from the rebased branch then.
 pkgname=hypruse
-pkgver=0.13.1.r87.gab72ade
+pkgver=0.13.1.r88.gdf59993
 pkgrel=1
 pkgdesc="Computer use for Hyprland (local fork: agent-ergonomics)"
 arch=('any')
