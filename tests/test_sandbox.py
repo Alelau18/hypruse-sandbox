@@ -99,7 +99,83 @@ def test_client_env_points_everything_into_the_sandbox(runtime):
     assert box.client_env(base)["DISPLAY"] == ":5"
 
 
+def _fake_hypr_bin(tmp: Path, *names: str) -> Path:
+    bin_dir = tmp / "staging-bin"
+    bin_dir.mkdir()
+    for n in names:
+        (bin_dir / n).write_text("#!/bin/sh\n")
+        (bin_dir / n).chmod(0o755)
+    return bin_dir
+
+
+def test_a_staging_hyprland_comes_first_on_the_sandbox_path(runtime, monkeypatch):
+    box = hs.Sandbox("t")
+    monkeypatch.delenv("HUS_HYPR_BIN", raising=False)
+    assert box.client_env({"PATH": "/usr/bin"})["PATH"] == "/usr/bin"
+    bin_dir = _fake_hypr_bin(runtime, "Hyprland", "hyprctl")
+    monkeypatch.setenv("HUS_HYPR_BIN", str(bin_dir))
+    assert box.client_env({"PATH": "/usr/bin"})["PATH"] == f"{bin_dir}:/usr/bin"
+    # `env` and `status` start from an empty base: the caller's PATH stays behind it
+    monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin")
+    assert box.client_env({})["PATH"] == f"{bin_dir}:/usr/local/bin:/usr/bin"
+    # what `up` recorded wins over the caller's environment: `run` from a
+    # shell without the variable still gets the sandbox's own hyprctl
+    monkeypatch.delenv("HUS_HYPR_BIN")
+    box.dir.mkdir()
+    (box.dir / hs.HYPR_BIN).write_text(f"{bin_dir}\n")
+    assert box.client_env({"PATH": "/usr/bin"})["PATH"] == f"{bin_dir}:/usr/bin"
+
+
+def test_a_staging_dir_without_its_binaries_is_refused(runtime, monkeypatch):
+    monkeypatch.setenv("HUS_HYPR_BIN", str(_fake_hypr_bin(runtime, "Hyprland")))
+    with pytest.raises(hs.SandboxError, match="hyprctl"):
+        hs.hypr_bin_from_env()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_nested_sh_runs_the_staging_hyprland(runtime, monkeypatch, staged):
+    bin_dir = _fake_hypr_bin(runtime, "Hyprland", "hyprctl")
+    if staged:
+        monkeypatch.setenv("HUS_HYPR_BIN", str(bin_dir))
+    else:
+        monkeypatch.delenv("HUS_HYPR_BIN", raising=False)
+    monkeypatch.setattr(hs, "parent_env", lambda: {"WAYLAND_DISPLAY": "wayland-1"})
+    for step in ("_start_bus", "_write_config", "_start_audio", "_wait_started"):
+        monkeypatch.setattr(hs.Sandbox, step, lambda self: None)
+    monkeypatch.setattr(hs, "parent_exec", lambda rules, cmd: None)
+    box = hs.Sandbox("t")
+    box._make_dir()
+    box._start(hs.DEFAULT_SIZE, audio=False)
+    script = (box.dir / "nested.sh").read_text()
+    last = script.strip().splitlines()[-1]
+    if staged:
+        assert last.startswith(f"exec {bin_dir}/Hyprland -c ")
+        assert f'export PATH={bin_dir}:"$PATH"' in script
+        assert (box.dir / hs.HYPR_BIN).read_text().strip() == str(bin_dir)
+    else:
+        assert last.startswith("exec Hyprland -c ")
+        assert "export PATH=" not in script and not (box.dir / hs.HYPR_BIN).exists()
+    # never LD_LIBRARY_PATH: every app the nested compositor starts inherits it
+    assert "LD_LIBRARY_PATH" not in script
+
+
 # --- the parent's dialect ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply,plain,want", [
+    ('{"option": "input:kb_variant", "str": "[[EMPTY]]", "set": false }', "", ""),
+    ('{"option": "input:kb_layout", "str": "es", "set": true }', "", "es"),
+    # a quote breaks the Lua manager's JSON: the plain reply's str: line
+    ('{"str": "a"b"}', 'str: [[EMPTY]]\nset: true', ""),
+    ('{"str": "a"b"}', 'str: grp:alt_shift_toggle\nset: true', "grp:alt_shift_toggle"),
+])
+def test_parent_option_reads_hyprlands_empty_as_empty(monkeypatch, reply, plain, want):
+    # getoption answers [[EMPTY]] for an unset string option in both managers;
+    # the sandbox config had kb_variant = "[[EMPTY]]"
+    monkeypatch.setattr(hs, "parent_env", lambda: {})
+    monkeypatch.setattr(hs, "_hyprctl_ok", lambda args, env: subprocess.CompletedProcess(
+        args, 0, reply if args[0] == "-j" else plain, ""))
+    assert hs.parent_option("input:kb_variant") == want
 
 
 class FakeHyprctl:
@@ -474,12 +550,17 @@ def test_proxy_ends_and_answers_when_hypruse_dies(monkeypatch, runtime):
 # --- show / hide ------------------------------------------------------------------
 
 
-def _monitors(focused: str, special_on: str | None):
-    return [
-        {"name": n, "focused": n == focused,
-         "specialWorkspace": {"name": "special:hypruse" if n == special_on else ""}}
-        for n in ("DP-1", "HDMI-A-1")
-    ]
+def _monitors(focused: str, special_on: str | None, version: str = "0.57"):
+    def special(on: bool) -> dict:
+        name = "special:hypruse" if on else ""
+        if version == "0.56":
+            return {"id": -98 if on else 0, "name": name}
+        # 0.57: an address and a type, and an id only when there is a workspace
+        return {"address": "0x55d0c0de" if on else "0x0", **({"id": -98} if on else {}),
+                "type": "special" if on else "", "name": name}
+
+    return [{"name": n, "focused": n == focused, "specialWorkspace": special(n == special_on)}
+            for n in ("DP-1", "HDMI-A-1")]
 
 
 @pytest.mark.parametrize(
@@ -493,11 +574,13 @@ def _monitors(focused: str, special_on: str | None):
         (False, "DP-1", "HDMI-A-1", False, True),
     ],
 )
-def test_show_hide_acts_on_the_focused_monitor_only(monkeypatch, runtime, show, focused, open_on, toggles, raises):
+@pytest.mark.parametrize("version", ["0.56", "0.57"])
+def test_show_hide_acts_on_the_focused_monitor_only(monkeypatch, runtime, show, focused, open_on, toggles, raises,
+                                                   version):
     sent = []
     monkeypatch.setattr(hs.Sandbox, "healthy", lambda self: True)
     monkeypatch.setattr(hs.Sandbox, "window", lambda self: None)
-    monkeypatch.setattr(hs, "parent_q", lambda what: _monitors(focused, open_on))
+    monkeypatch.setattr(hs, "parent_q", lambda what: _monitors(focused, open_on, version))
     monkeypatch.setattr(hs, "parent_dispatch", lambda name, arg, lua: sent.append(name))
     box = hs.Sandbox("t")
     if raises:

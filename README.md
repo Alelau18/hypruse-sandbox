@@ -96,9 +96,33 @@ Hyprland's `render_unfocused` caps a hidden window at
 `misc:render_unfocused_fps` (15 by default). Run `hypruse-sandbox show`
 for full speed while you watch.
 
+While you have another special workspace open (a scratchpad, a stash of
+minimized windows), the sandbox gets no frames at all: Hyprland counts every
+window on a special workspace as drawn while any special workspace is shown,
+so it stops feeding the hidden one. Its apps freeze and every screenshot
+waits until you close that workspace; then it resumes at once. Seen with
+Hyprland 0.56.2 and 0.57.1 as the parent.
+
+## Another Hyprland build in the sandbox
+
+`HUS_HYPR_BIN=DIR` runs the sandbox on another Hyprland than yours, to test
+a release before you upgrade. DIR holds that build's `Hyprland` and
+`hyprctl`, which must find their own libraries: set their RUNPATH (for
+example with `patchelf --set-rpath`), not `LD_LIBRARY_PATH`, which every app
+in the sandbox would inherit. `up` records DIR in the sandbox, so its apps,
+the MCP server's hypruse and `run` get DIR first on `PATH`, and `status`
+shows it.
+
+```sh
+HUS_HYPR_BIN=~/hypr-staging/bin hypruse-sandbox --name s57 up
+hypruse-sandbox --name s57 run hyprctl version
+```
+
 ## Requirements
 
-- Hyprland 0.56+ (the sandbox config is written in Lua).
+- Hyprland 0.56+ (the sandbox config is written in Lua), with a hyprlang or
+  a Lua config on your side. Tested with 0.56.2 and 0.57.1, as the sandbox
+  and as the parent.
 - A working GPU EGL stack: the nested compositor needs it, like any GL app.
 - grim, wtype, dbus-daemon, hypruse.
 

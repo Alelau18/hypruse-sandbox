@@ -41,6 +41,14 @@ profile) hands a new window to that instance, on the human's screen.
   hypruse-sandbox mcp                          hypruse MCP server on a sandbox of its own
 
 Every command takes --name NAME (default "main", 1-4 of [a-z0-9]).
+
+HUS_HYPR_BIN=DIR runs the sandbox on another Hyprland build than the
+human's (a staging 0.57 while the desktop stays on 0.56): DIR holds its
+`Hyprland` and `hyprctl`, which must find their own libraries (RUNPATH, not
+LD_LIBRARY_PATH, which every app in the sandbox would inherit). `up` records
+it in the sandbox, whose compositor, clients and `run` then find DIR first
+on PATH; the human's Hyprland is always asked with the hyprctl on the
+caller's PATH.
 """
 
 from __future__ import annotations
@@ -134,6 +142,7 @@ ctl.!default { type pipewire }
 pcm.pipewire { type pipewire playback_node "-1" capture_node "-1" }
 ctl.pipewire { type pipewire }
 """
+HYPR_BIN = "hypr-bin"  # file in the state directory: the HUS_HYPR_BIN `up` started with
 MCP_PREFIX = "m"  # MCP servers claim m1, m2, ...: never a name a human picked
 FAILED_START_CACHE = 15.0
 
@@ -165,6 +174,19 @@ def state_dir(name: str) -> Path:
             f"({deepest} > {SUN_PATH_MAX} bytes); use a shorter --name"
         )
     return path
+
+
+def hypr_bin_from_env() -> str:
+    """HUS_HYPR_BIN, checked: a directory with an executable Hyprland and
+    hyprctl, as an absolute path ('' when unset)."""
+    raw = os.environ.get("HUS_HYPR_BIN", "")
+    if not raw:
+        return ""
+    path = Path(raw).expanduser().resolve()
+    missing = [b for b in ("Hyprland", "hyprctl") if not os.access(path / b, os.X_OK)]
+    if missing:
+        raise SandboxError(f"HUS_HYPR_BIN={raw}: no executable {' or '.join(missing)} in it")
+    return str(path)
 
 
 def all_names() -> list[str]:
@@ -253,10 +275,18 @@ def parent_dispatch(name: str, arg: str, lua: str) -> None:
         raise SandboxError(f"hyprctl dispatch {name}: {out.stdout.strip() or out.stderr.strip()}")
 
 
+# what Hyprland's getoption answers for an empty string option, in both managers
+# (its internal "unset" value): passed on, it is a literal kb_variant
+STRVAL_EMPTY = "[[EMPTY]]"
+
+
 def parent_option(name: str) -> str:
+    def clean(value: str) -> str:
+        return "" if value == STRVAL_EMPTY else value
+
     proc = _hyprctl_ok(["-j", "getoption", name], parent_env())
     try:
-        return str(json.loads(proc.stdout).get("str", ""))
+        return clean(str(json.loads(proc.stdout).get("str", "")))
     except (json.JSONDecodeError, AttributeError):
         pass
     # the Lua manager prints string options into its JSON unescaped, so a value
@@ -264,7 +294,7 @@ def parent_option(name: str) -> str:
     plain = _hyprctl_ok(["getoption", name], parent_env())
     for line in plain.stdout.splitlines():
         if line.strip().startswith("str:"):
-            return line.split(":", 1)[1].strip()
+            return clean(line.split(":", 1)[1].strip())
     log(f"hypruse-sandbox: could not read {name} from the human's Hyprland; using the default")
     return ""
 
@@ -316,10 +346,21 @@ class Sandbox:
 
     # -- the environment clients of the sandbox get --
 
+    def hypr_bin(self) -> str:
+        """The Hyprland build this sandbox runs ('' for the one on PATH): what
+        `up` recorded, else HUS_HYPR_BIN (an MCP server builds its hypruse's
+        environment before the sandbox is up)."""
+        return self._read(HYPR_BIN) or hypr_bin_from_env()
+
     def client_env(self, base: dict[str, str] | None = None, member: bool = True) -> dict[str, str]:
         env = dict(os.environ if base is None else base)
         for key in ENV_DROP:
             env.pop(key, None)
+        bin_dir = self.hypr_bin()
+        if bin_dir:  # its hyprctl, not the human's, answers for the sandbox
+            # `env` and `status` pass an empty base: keep the caller's PATH behind it
+            rest = env.get("PATH", os.environ.get("PATH", "")).split(os.pathsep)
+            env["PATH"] = os.pathsep.join([bin_dir, *(p for p in rest if p and p != bin_dir)])
         env.update(
             XDG_RUNTIME_DIR=str(self.dir),
             WAYLAND_DISPLAY=WL_LINK,
@@ -407,6 +448,11 @@ class Sandbox:
 
     def _start(self, size: tuple[int, int], audio: bool) -> None:
         penv = parent_env()
+        bin_dir = hypr_bin_from_env()
+        if bin_dir:
+            (self.dir / HYPR_BIN).write_text(bin_dir + "\n")
+        hyprland = str(Path(bin_dir) / "Hyprland") if bin_dir else "Hyprland"
+        path = f"export PATH={shlex.quote(bin_dir)}:\"$PATH\"\n" if bin_dir else ""
         self._start_bus()
         self._write_config()
         if audio:
@@ -435,7 +481,8 @@ class Sandbox:
             "unset DISPLAY HYPRLAND_INSTANCE_SIGNATURE AT_SPI_BUS_ADDRESS\n"
             "unset PULSE_SERVER PULSE_RUNTIME_PATH PULSE_SINK PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR ALSA_CONFIG_PATH\n"
             f"{alsa}"
-            f"exec Hyprland -c {shlex.quote(str(self.dir / 'hyprland.lua'))} "
+            f"{path}"
+            f"exec {shlex.quote(hyprland)} -c {shlex.quote(str(self.dir / 'hyprland.lua'))} "
             f"> {shlex.quote(str(self.dir / 'nested.log'))} 2>&1\n"
         )
         nested_sh.chmod(0o700)
@@ -707,6 +754,8 @@ class Sandbox:
         info["window"] = None
         info["pid"] = self.nested_pid()
         info["display"] = self._read("display") or None
+        if self._read(HYPR_BIN):
+            info["hypr_bin"] = self._read(HYPR_BIN)
         info["audio"] = "host" if self.host_audio else (
             "silent" if self._sock_alive(self.dir / "pulse" / "native") else "none")
         holders = sorted(p for p, _ in _snd_holders().items() if p in set(_members(self)))
@@ -1135,6 +1184,8 @@ def main(argv: list[str] | None = None) -> int:
                 state = "running" if st["running"] else "stopped"
                 extra = (f" pid {st.get('pid')} window {st.get('window')} size {st.get('size')} audio {st.get('audio')}"
                          if st["running"] else "")
+                if st.get("hypr_bin"):
+                    extra += f" hyprland {st['hypr_bin']}"
                 if st.get("holds_sound_card"):
                     extra += f"  WARNING: pids {st['holds_sound_card']} hold a sound card"
                 print(f"{st['name']}: {state}{extra}")
