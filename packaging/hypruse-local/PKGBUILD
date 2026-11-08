@@ -4,7 +4,7 @@
 # release replaces it (pacman sees a higher version), dropping the fixes unless
 # they were merged upstream; rebuild from the rebased branch then.
 pkgname=hypruse
-pkgver=0.13.0.r81.g2e13a94
+pkgver=0.13.1.r86.gfbef851
 pkgrel=1
 pkgdesc="Computer use for Hyprland (local fork: agent-ergonomics)"
 arch=('any')
@@ -29,6 +29,8 @@ build() {
 
 check() {
   cd hypruse
+  # the MCP server has to start against the python-mcp this system has (1 or 2)
+  PYTHONPATH=src python -c 'from hypruse.server import build_app; build_app()'
   PYTHONPATH=src python -m pytest -q -p no:cacheprovider
 }
 
