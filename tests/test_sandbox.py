@@ -126,6 +126,32 @@ def test_a_staging_hyprland_comes_first_on_the_sandbox_path(runtime, monkeypatch
     assert box.client_env({"PATH": "/usr/bin"})["PATH"] == f"{bin_dir}:/usr/bin"
 
 
+def test_a_running_sandbox_keeps_its_build_whatever_the_shell_exports(runtime, monkeypatch):
+    # HUS_HYPR_BIN exported in a shell rc must not put a 0.57 hyprctl in
+    # front of a sandbox that runs the system 0.56, nor fail its `run` when
+    # the variable names a bad directory
+    box = hs.Sandbox("t")
+    box.dir.mkdir()
+    monkeypatch.setattr(hs.Sandbox, "running", lambda self: True)
+    monkeypatch.setenv("HUS_HYPR_BIN", str(_fake_hypr_bin(runtime, "Hyprland", "hyprctl")))
+    assert box.client_env({"PATH": "/usr/bin"})["PATH"] == "/usr/bin"
+    monkeypatch.setenv("HUS_HYPR_BIN", str(runtime / "nowhere"))
+    assert box.client_env({"PATH": "/usr/bin"})["PATH"] == "/usr/bin"
+
+
+def test_up_on_a_running_sandbox_says_it_keeps_its_build(runtime, monkeypatch, capsys):
+    box = hs.Sandbox("t")
+    box.dir.mkdir()
+    monkeypatch.setattr(hs.Sandbox, "healthy", lambda self: True)
+    monkeypatch.setattr(hs.Sandbox, "status", lambda self: {})
+    monkeypatch.setenv("HUS_HYPR_BIN", str(_fake_hypr_bin(runtime, "Hyprland", "hyprctl")))
+    box.up()
+    assert "already running on the Hyprland on PATH" in capsys.readouterr().err
+    monkeypatch.delenv("HUS_HYPR_BIN")
+    box.up()
+    assert capsys.readouterr().err == ""
+
+
 def test_a_staging_dir_without_its_binaries_is_refused(runtime, monkeypatch):
     monkeypatch.setenv("HUS_HYPR_BIN", str(_fake_hypr_bin(runtime, "Hyprland")))
     with pytest.raises(hs.SandboxError, match="hyprctl"):

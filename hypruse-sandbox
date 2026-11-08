@@ -348,9 +348,14 @@ class Sandbox:
 
     def hypr_bin(self) -> str:
         """The Hyprland build this sandbox runs ('' for the one on PATH): what
-        `up` recorded, else HUS_HYPR_BIN (an MCP server builds its hypruse's
-        environment before the sandbox is up)."""
-        return self._read(HYPR_BIN) or hypr_bin_from_env()
+        `up` recorded. HUS_HYPR_BIN only for a sandbox that is not running
+        yet (an MCP server builds its hypruse's environment before the
+        sandbox is up): a running one keeps the build it started with,
+        whatever the caller's shell exports."""
+        recorded = self._read(HYPR_BIN)
+        if recorded or self.running():
+            return recorded
+        return hypr_bin_from_env()
 
     def client_env(self, base: dict[str, str] | None = None, member: bool = True) -> dict[str, str]:
         env = dict(os.environ if base is None else base)
@@ -433,6 +438,11 @@ class Sandbox:
     def up(self, size: tuple[int, int] = DEFAULT_SIZE, audio: bool = False) -> dict:
         with _locked(self.lock):
             if self.healthy():
+                wanted = hypr_bin_from_env()
+                if wanted != self._read(HYPR_BIN):
+                    log(f"hypruse-sandbox: sandbox {self.name} is already running on "
+                        f"{self._read(HYPR_BIN) or 'the Hyprland on PATH'}, not "
+                        f"{wanted or 'the Hyprland on PATH'}; `down` it first to switch")
                 return self.status()
             self._make_dir()
             self._stop_processes()  # a crashed run can leave its bus or apps behind
