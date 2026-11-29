@@ -441,6 +441,10 @@ for line in sys.stdin:
         continue
     if msg["method"] == "initialize":
         res = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "hypruse", "version": "0"}, "instructions": "ORIGINAL"}
+    elif msg["method"] == "server/discover":  # protocol revision 2026-07-28: no initialize
+        res = {"supportedVersions": ["2026-07-28"], "capabilities": {}, "instructions": "ORIGINAL",
+               "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+               "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "hypruse", "version": "0"}}}
     elif msg["method"] == "tools/call":
         res = {"content": [{"type": "text", "text": "called " + msg["params"]["name"]}]}
     else:
@@ -509,6 +513,37 @@ def test_proxy_rewrites_instructions_and_starts_the_sandbox_on_the_first_call(mo
     assert by_id[2]["result"]["content"][0]["text"] == "called desktop"
     assert state["up"] == 1  # once, before the call, not for initialize or tools/list
     assert state["down"] >= 1  # a claimed sandbox goes down with the server
+
+
+MODERN = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+DISCOVER = {"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": MODERN}
+MODERN_CALL = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "desktop", "arguments": {}, **MODERN}}
+
+
+def test_proxy_rewrites_a_discover_result_as_it_does_an_initialize(monkeypatch, runtime):
+    # a 2026-07-28 client never sends initialize: with only that rewritten,
+    # the agent got hypruse's guide without the sandbox's note or its name
+    out, state = _run_proxy(monkeypatch, runtime, [DISCOVER, LIST, MODERN_CALL])
+    by_id = {m["id"]: m for m in out}
+    intro = by_id[0]["result"]
+    assert intro["instructions"].startswith("This is hypruse-sandbox")
+    assert intro["instructions"].endswith("ORIGINAL")
+    assert 'sandbox "m1"' in intro["instructions"]
+    assert intro["_meta"]["io.modelcontextprotocol/serverInfo"] == {
+        "name": "hypruse-sandbox", "version": "0"}
+    assert intro["supportedVersions"] == ["2026-07-28"] and intro["resultType"] == "complete"
+    assert by_id[2]["result"]["content"][0]["text"] == "called desktop"
+    assert state["up"] == 1  # for the call, not for discover or tools/list
+
+
+def test_a_failed_start_answers_a_modern_call_with_its_result_type(monkeypatch, runtime):
+    out, _ = _run_proxy(monkeypatch, runtime, [DISCOVER, MODERN_CALL, {**CALL, "id": 3}],
+                        up_fails=True)
+    by_id = {m["id"]: m for m in out}
+    assert by_id[2]["result"]["isError"] is True and by_id[2]["result"]["resultType"] == "complete"
+    assert "no GPU" in by_id[2]["result"]["content"][0]["text"]
+    assert "resultType" not in by_id[3]["result"]  # a handshake-era call is answered as before
 
 
 def test_proxy_does_not_start_a_sandbox_nobody_used(monkeypatch, runtime):

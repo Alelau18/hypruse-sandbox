@@ -990,22 +990,39 @@ def watch(name: str, pid: int) -> int:
     return 0
 
 
-def rewrite_initialize(msg: dict, note: str) -> dict:
+# The requests whose answer carries hypruse's guide and name. From protocol
+# revision 2026-07-28 on there is no `initialize`: a client asks
+# `server/discover`, names its version in every request's `_meta`, and reads
+# the server's name from the result's `_meta`. A proxy that knew only
+# `initialize` passed the guide on without the sandbox's note, so the agent
+# was told the cursor and focus were the human's and never learned its
+# sandbox's name.
+INTRO_METHODS = ("initialize", "server/discover")
+SERVER_INFO_META = "io.modelcontextprotocol/serverInfo"
+PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
+
+
+def rewrite_intro(msg: dict, note: str) -> dict:
     result = msg.get("result")
     if isinstance(result, dict):
         result["instructions"] = note + (result.get("instructions") or "")
-        info = result.get("serverInfo")
-        if isinstance(info, dict):
-            info["name"] = "hypruse-sandbox"
+        meta = result.get("_meta")
+        stamp = meta.get(SERVER_INFO_META) if isinstance(meta, dict) else None
+        for info in (result.get("serverInfo"), stamp):
+            if isinstance(info, dict):
+                info["name"] = "hypruse-sandbox"
     return msg
 
 
-def tool_error(req_id: object, text: str) -> dict:
-    return {
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "result": {"content": [{"type": "text", "text": text}], "isError": True},
-    }
+def tool_error(req: dict, text: str) -> dict:
+    """The proxy's own answer to a tools/call it did not forward."""
+    result: dict = {"content": [{"type": "text", "text": text}], "isError": True}
+    params = req.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if isinstance(meta, dict) and PROTOCOL_META in meta:
+        # a 2026-07-28 request: the result has to say what kind it is
+        result["resultType"] = "complete"
+    return {"jsonrpc": "2.0", "id": req.get("id"), "result": result}
 
 
 def mcp(name: str | None, size: tuple[int, int], audio: bool) -> int:
@@ -1072,7 +1089,7 @@ def mcp(name: str | None, size: tuple[int, int], audio: bool) -> int:
                 pending.discard(msg.get("id"))
             if isinstance(msg, dict) and msg.get("id") in init_ids and "result" in msg:
                 init_ids.discard(msg.get("id"))
-                emit(json.dumps(rewrite_initialize(msg, note)).encode())
+                emit(json.dumps(rewrite_intro(msg, note)).encode())
             else:
                 emit(raw)
         # hypruse is gone. If we did not ask for that, answer what it left
@@ -1098,13 +1115,13 @@ def mcp(name: str | None, size: tuple[int, int], audio: bool) -> int:
             batch = msg if isinstance(msg, list) else [msg]
             calls = [m for m in batch if isinstance(m, dict) and m.get("method") == "tools/call"]
             for m in batch:
-                if isinstance(m, dict) and m.get("method") == "initialize":
+                if isinstance(m, dict) and m.get("method") in INTRO_METHODS:
                     init_ids.add(m.get("id"))
             if calls:
                 err = ensure_up()
                 if err:
                     for m in calls:
-                        emit(json.dumps(tool_error(m.get("id"), err)).encode())
+                        emit(json.dumps(tool_error(m, err)).encode())
                     rest = [m for m in batch if m not in calls]
                     if not rest:
                         continue
