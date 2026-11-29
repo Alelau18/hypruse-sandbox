@@ -916,22 +916,26 @@ def _locked(path: Path):
 
 # --- the MCP proxy ---------------------------------------------------------------
 
+# A client passes on the first 4096 characters of a server's instructions
+# (Claude Code, measured), and this note goes in front of hypruse's: at
+# 1121 characters it pushed the guide's paragraph on window selectors past
+# the cut. hypruse keeps NOTE_ROOM characters free for it (its
+# PROXY_NOTE_ROOM), and the tests hold the note to that.
+NOTE_ROOM = 850
+
 MCP_NOTE = """\
-This is hypruse-sandbox: hypruse's tools aimed at a PRIVATE nested Hyprland \
-desktop (sandbox "{name}", one {w}x{h} monitor) that the human does not see \
-unless they open it. Its cursor, keyboard focus and workspaces are the \
-sandbox's own, so pointer clicks at any pixel, drags, typing and screenshots \
-here never touch the human's cursor, focus or screen: use it for visual tests \
-of games and canvas apps without asking the human for the desktop. The \
-sandbox starts on the first tool call (a few seconds) and stops when this \
-session ends. Start the app under test with `launch` (it opens on the visible \
-sandbox workspace), or from a shell with `hypruse-sandbox --name {name} run \
-CMD...` to keep its stdout. Screen coordinates are the sandbox's, with the \
-monitor at 0,0. NOT isolated: the filesystem and home directory are the \
+This is hypruse-sandbox: hypruse's tools on a PRIVATE nested Hyprland \
+desktop (sandbox "{name}", one {w}x{h} monitor at 0,0) that the human does \
+not see unless they open it. Its cursor, keyboard focus and workspaces are \
+its own, so clicks, drags, typing and screenshots here never touch the \
+human's: use it for visual tests of games and canvas apps. It starts on the \
+first tool call and stops with this session. Start the app under test with \
+`launch`, or from a shell with `hypruse-sandbox --name {name} run CMD...` \
+to keep its stdout. NOT isolated: the files and home directory are the \
 human's, and an app the human already runs (a browser on the same profile) \
-may hand the window to that instance on the human's screen, so give such an \
-app its own profile or data directory. In hypruse's guide below, the advice \
-that the cursor and focus are shared with the human does not apply here.
+opens its window on the human's screen, so give it its own profile or data \
+directory. Below, the advice that the cursor and focus are shared with the \
+human does not apply.
 
 """
 

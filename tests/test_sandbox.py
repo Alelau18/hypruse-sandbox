@@ -546,6 +546,16 @@ def test_a_failed_start_answers_a_modern_call_with_its_result_type(monkeypatch, 
     assert "resultType" not in by_id[3]["result"]  # a handshake-era call is answered as before
 
 
+def test_the_note_fits_the_room_hypruse_leaves_it():
+    # a client passes on 4096 characters: a longer note pushes the end of
+    # hypruse's guide past the cut
+    longest = hs.MCP_NOTE.format(name="m999", w=15360, h=8640)
+    assert len(longest) <= hs.NOTE_ROOM, len(longest)
+    for said in ("PRIVATE nested", 'sandbox "m999"', "hypruse-sandbox --name m999 run",
+                 "NOT isolated", "its own profile", "does not apply"):
+        assert said in longest, said
+
+
 def test_proxy_does_not_start_a_sandbox_nobody_used(monkeypatch, runtime):
     _, state = _run_proxy(monkeypatch, runtime, [INIT, LIST])
     assert state["up"] == 0
