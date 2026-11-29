@@ -920,7 +920,8 @@ def _locked(path: Path):
 # (Claude Code, measured), and this note goes in front of hypruse's: at
 # 1121 characters it pushed the guide's paragraph on window selectors past
 # the cut. hypruse keeps NOTE_ROOM characters free for it (its
-# PROXY_NOTE_ROOM), and the tests hold the note to that.
+# PROXY_NOTE_ROOM), and the tests hold the note to that when the guide goes
+# on whole (see for_a_sandbox), and the sum to the limit when it does not.
 NOTE_ROOM = 850
 
 MCP_NOTE = """\
@@ -934,10 +935,35 @@ first tool call and stops with this session. Start the app under test with \
 to keep its stdout. NOT isolated: the files and home directory are the \
 human's, and an app the human already runs (a browser on the same profile) \
 opens its window on the human's screen, so give it its own profile or data \
-directory. Below, the advice that the cursor and focus are shared with the \
-human does not apply.
+directory."""
 
-"""
+# hypruse's guide closes with two paragraphs written for a desk a human sits
+# at, and both are false here: that the cursor and keyboard focus are SHARED
+# with the human, and that with background mode off (client_env turns it off)
+# "every action runs on the human's screen unless you pass background=true".
+# Under a note that says PRIVATE, an agent had to guess which to believe and
+# whether to pass background=true (asked, a fresh one could not tell). So
+# the guide goes on without them, and the note says what is true instead.
+# A guide that does not close this way (another hypruse) goes on whole, and
+# the note says which of its advice to set aside.
+NOTE_OWN_SCREEN = (" Actions run on the sandbox's own screen: pass window= when typing. "
+                   "Leave the tools' `background` option unset: there is no human screen "
+                   "here to stay off.")
+NOTE_SET_ASIDE = (" Below, the advice that the cursor and focus are shared with the human "
+                  "does not apply.")
+_SHARED_SEAT = re.compile(
+    r"\n\nThe cursor and keyboard focus are SHARED with the human"
+    r".*?(?=\n\n|\nBackground mode is |\Z)", re.S)
+_BACKGROUND_OFF = re.compile(r"\n+Background mode is off for this session.*?(?=\n\n|\Z)", re.S)
+
+
+def for_a_sandbox(guide: str) -> tuple[str, bool]:
+    """hypruse's guide without its two paragraphs for a shared desk, and
+    whether they were there to take out."""
+    cut, found = _SHARED_SEAT.subn("", guide, count=1)
+    if not found:
+        return guide, False
+    return _BACKGROUND_OFF.sub("", cut, count=1), True
 
 
 def _claim_name() -> tuple[str, int]:
@@ -1009,7 +1035,9 @@ PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
 def rewrite_intro(msg: dict, note: str) -> dict:
     result = msg.get("result")
     if isinstance(result, dict):
-        result["instructions"] = note + (result.get("instructions") or "")
+        guide, private = for_a_sandbox(result.get("instructions") or "")
+        closing = NOTE_OWN_SCREEN if private else NOTE_SET_ASIDE
+        result["instructions"] = f"{note}{closing}\n\n{guide}"
         meta = result.get("_meta")
         stamp = meta.get(SERVER_INFO_META) if isinstance(meta, dict) else None
         for info in (result.get("serverInfo"), stamp):

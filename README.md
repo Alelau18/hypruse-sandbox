@@ -89,8 +89,11 @@ Each MCP server process claims its own numbered sandbox. The sandbox:
 - is never started at all for a session that does not use it.
 
 The proxy prepends a short note to hypruse's server instructions. The note
-tells the agent that it is in a sandbox, gives the sandbox's name, and says
-the shared-seat warnings do not apply.
+tells the agent that it is in a sandbox and gives the sandbox's name. The
+proxy also leaves out the two closing paragraphs of hypruse's guide that are
+only true at a desk a human sits at (the cursor and focus are shared, and
+actions run on the human's screen unless `background=true`), and the note
+says instead that actions run on the sandbox's own screen.
 
 Hyprland's `render_unfocused` caps a hidden window at
 `misc:render_unfocused_fps` (15 by default). Run `hypruse-sandbox show`

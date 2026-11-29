@@ -546,14 +546,74 @@ def test_a_failed_start_answers_a_modern_call_with_its_result_type(monkeypatch, 
     assert "resultType" not in by_id[3]["result"]  # a handshake-era call is answered as before
 
 
+# hypruse's closing paragraphs, as 0.15.2.r86 and as 0.13 word them
+SHARED_NOW = """
+
+The cursor and keyboard focus are SHARED with the human at the desk:
+finish what you start, and expect every action on their screen to be
+visible. Pass `keyboard(window=...)` so keys never land in the wrong
+window."""
+SHARED_OLD = """
+
+The cursor and keyboard focus are SHARED with the human at the desk:
+finish what you start, and expect every action on their screen to be
+visible. Before typing, pass `keyboard(window=<address>)` so keystrokes
+never land in the wrong window."""
+OFF = """
+Background mode is off for this session (HYPRUSE_BACKGROUND=0): every
+action runs on the human's screen unless you pass background=true."""
+BODY = "hypruse controls a live Hyprland desktop.\n\nWindows: a selector, or an address."
+
+
 def test_the_note_fits_the_room_hypruse_leaves_it():
     # a client passes on 4096 characters: a longer note pushes the end of
     # hypruse's guide past the cut
-    longest = hs.MCP_NOTE.format(name="m999", w=15360, h=8640)
-    assert len(longest) <= hs.NOTE_ROOM, len(longest)
+    body = hs.MCP_NOTE.format(name="m999", w=15360, h=8640)
+    assert len(body + hs.NOTE_SET_ASIDE + "\n\n") <= hs.NOTE_ROOM
+    # the other last sentence comes with the guide's closing paragraphs cut,
+    # which frees more than it adds (the sum is held below, against hypruse)
+    assert len(hs.NOTE_OWN_SCREEN) - len(hs.NOTE_SET_ASIDE) < len(SHARED_NOW)
     for said in ("PRIVATE nested", 'sandbox "m999"', "hypruse-sandbox --name m999 run",
-                 "NOT isolated", "its own profile", "does not apply"):
-        assert said in longest, said
+                 "NOT isolated", "its own profile"):
+        assert said in body, said
+
+
+@pytest.mark.parametrize("shared", [SHARED_NOW, SHARED_OLD], ids=["now", "0.13"])
+@pytest.mark.parametrize("dry", ["", "DRY RUN IS ON for this session.\n\n"], ids=["", "dry"])
+def test_the_guide_goes_on_without_what_is_false_in_a_sandbox(shared, dry):
+    # under a note that says PRIVATE, "SHARED with the human" and "runs on
+    # the human's screen unless you pass background=true" left an agent to
+    # guess which to believe
+    guide, private = hs.for_a_sandbox(dry + BODY + shared + OFF)
+    assert private and guide == dry + BODY
+    msg = hs.rewrite_intro({"result": {"instructions": dry + BODY + shared + OFF}}, "NOTE.")
+    text = msg["result"]["instructions"]
+    assert text == f"NOTE.{hs.NOTE_OWN_SCREEN}\n\n{dry}{BODY}"
+    assert "SHARED" not in text and "human's screen" not in text and "does not apply" not in text
+
+
+def test_a_guide_that_closes_another_way_goes_on_whole():
+    # another hypruse: nothing is cut on a guess, and the note says what to set aside
+    other = BODY + "\n\nThe seat is the human's too."
+    assert hs.for_a_sandbox(other) == (other, False)
+    assert hs.for_a_sandbox(BODY + OFF) == (BODY + OFF, False)  # only with the shared paragraph
+    text = hs.rewrite_intro({"result": {"instructions": other}}, "NOTE.")["result"]["instructions"]
+    assert text == f"NOTE.{hs.NOTE_SET_ASIDE}\n\n{other}"
+    assert hs.rewrite_intro({"result": {}}, "NOTE.")["result"]["instructions"].startswith("NOTE.")
+
+
+def test_the_installed_hypruse_closes_the_way_the_proxy_expects():
+    # the two paragraphs are hypruse's to word: this fails here when it rewords them
+    srv = pytest.importorskip("hypruse.server")
+    guide, private = hs.for_a_sandbox(srv.INSTRUCTIONS + srv.BACKGROUND_OFF)
+    assert private and "SHARED" not in guide and "Background mode" not in guide
+    assert guide == srv.INSTRUCTIONS[:srv.INSTRUCTIONS.index("\n\nThe cursor and keyboard focus")]
+    dry = srv.DRYRUN_NOTE + srv.INSTRUCTIONS + srv.BACKGROUND_OFF
+    assert hs.for_a_sandbox(dry)[0].startswith("DRY RUN IS ON")
+    # the longest text a sandbox session can be sent fits what a client passes on
+    note = hs.MCP_NOTE.format(name="m999", w=15360, h=8640)
+    sent = hs.rewrite_intro({"result": {"instructions": dry}}, note)["result"]["instructions"]
+    assert len(sent) <= srv.INSTRUCTIONS_LIMIT, len(sent)
 
 
 def test_proxy_does_not_start_a_sandbox_nobody_used(monkeypatch, runtime):
