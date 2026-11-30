@@ -1,10 +1,10 @@
 # Local build of the hypruse fork at ~/NewStuff/hypruse (branch agent-ergonomics):
-# upstream 0.15 plus the agent-ergonomics fixes, installed as `hypruse` so the MCP
+# upstream 0.16 plus the agent-ergonomics fixes, installed as `hypruse` so the MCP
 # config keeps pointing at /usr/bin/hypruse. An AUR upgrade to a newer upstream
 # release replaces it (pacman sees a higher version), dropping the fixes unless
 # they were merged upstream; rebuild from the rebased branch then.
 pkgname=hypruse
-pkgver=0.15.2.r86.g35cded8
+pkgver=0.16.1.r87.g5adec8e
 pkgrel=1
 pkgdesc="Computer use for Hyprland (local fork: agent-ergonomics)"
 arch=('any')
